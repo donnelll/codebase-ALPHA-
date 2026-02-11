@@ -1,0 +1,19 @@
+---
+# Action to perform: "mute" or "unmute"
+solarwinds_action: "mute"
+
+# SolarWinds Orion server connection details
+solarwinds_host: ""
+solarwinds_port: 17778
+solarwinds_username: ""
+solarwinds_password: ""
+
+# The hostname or IP of the node to mute/unmute in SolarWinds.
+# Defaults to the current inventory hostname.
+solarwinds_node_name: "{{ inventory_hostname }}"
+
+# Whether to validate the SolarWinds server TLS certificate
+solarwinds_validate_certs: false
+
+# Duration in minutes to suppress alerts (mute only, 0 = indefinite)
+solarwinds_mute_duration_minutes: 0

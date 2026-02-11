@@ -1,0 +1,107 @@
+---
+- name: Validate required variables
+  ansible.builtin.assert:
+    that:
+      - solarwinds_host | length > 0
+      - solarwinds_username | length > 0
+      - solarwinds_password | length > 0
+      - solarwinds_action in ['mute', 'unmute']
+    fail_msg: >-
+      solarwinds_host, solarwinds_username, solarwinds_password must be set
+      and solarwinds_action must be 'mute' or 'unmute'.
+
+- name: Build SolarWinds API base URL
+  ansible.builtin.set_fact:
+    _swis_base_url: "https://{{ solarwinds_host }}:{{ solarwinds_port }}/SolarWinds/InformationService/v3/Json"
+
+- name: Query SolarWinds for node URI
+  ansible.builtin.uri:
+    url: "{{ _swis_base_url }}/Query"
+    method: POST
+    url_username: "{{ solarwinds_username }}"
+    url_password: "{{ solarwinds_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ solarwinds_validate_certs }}"
+    headers:
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      query: >-
+        SELECT Uri FROM Orion.Nodes
+        WHERE Caption = '{{ solarwinds_node_name }}'
+        OR IPAddress = '{{ solarwinds_node_name }}'
+    status_code: 200
+  register: _swis_node_query
+  delegate_to: localhost
+
+- name: Fail if node was not found in SolarWinds
+  ansible.builtin.fail:
+    msg: "Node '{{ solarwinds_node_name }}' not found in SolarWinds."
+  when: _swis_node_query.json.results | length == 0
+
+- name: Set node URI fact
+  ansible.builtin.set_fact:
+    _swis_node_uri: "{{ _swis_node_query.json.results[0].Uri }}"
+
+- name: Mute (suppress) alerts for node
+  when: solarwinds_action == "mute"
+  block:
+    - name: Calculate suppression end time
+      ansible.builtin.set_fact:
+        _suppress_until: >-
+          {%- if solarwinds_mute_duration_minutes | int > 0 -%}
+            {{ '%Y-%m-%dT%H:%M:%S' | strftime(ansible_date_time.epoch | int + solarwinds_mute_duration_minutes | int * 60) }}
+          {%- else -%}
+            9999-12-31T23:59:59
+          {%- endif -%}
+      vars:
+        ansible_date_time: "{{ ansible_date_time | default({'epoch': lookup('pipe', 'date +%s')}) }}"
+
+    - name: Invoke Orion.AlertSuppression.SuppressAlerts
+      ansible.builtin.uri:
+        url: "{{ _swis_base_url }}/Invoke/Orion.AlertSuppression/SuppressAlerts"
+        method: POST
+        url_username: "{{ solarwinds_username }}"
+        url_password: "{{ solarwinds_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ solarwinds_validate_certs }}"
+        headers:
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          - - "{{ _swis_node_uri }}"
+          - "{{ _suppress_until | trim }}"
+        status_code: 200
+      delegate_to: localhost
+      register: _mute_result
+
+    - name: Report mute result
+      ansible.builtin.debug:
+        msg: >-
+          Alerts muted for '{{ solarwinds_node_name }}'
+          until {{ 'indefinitely' if solarwinds_mute_duration_minutes | int == 0
+          else _suppress_until | trim }}.
+
+- name: Unmute (resume) alerts for node
+  when: solarwinds_action == "unmute"
+  block:
+    - name: Invoke Orion.AlertSuppression.ResumeAlerts
+      ansible.builtin.uri:
+        url: "{{ _swis_base_url }}/Invoke/Orion.AlertSuppression/ResumeAlerts"
+        method: POST
+        url_username: "{{ solarwinds_username }}"
+        url_password: "{{ solarwinds_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ solarwinds_validate_certs }}"
+        headers:
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          - - "{{ _swis_node_uri }}"
+        status_code: 200
+      delegate_to: localhost
+      register: _unmute_result
+
+    - name: Report unmute result
+      ansible.builtin.debug:
+        msg: "Alerts resumed for '{{ solarwinds_node_name }}'."
